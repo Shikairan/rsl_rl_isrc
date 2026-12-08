@@ -13,6 +13,9 @@ import torch.nn as nn
 from torch.distributions import Normal
 from torch.nn.modules import rnn
 
+MIN_NOISE_STD = 1e-6
+
+
 class ActorCritic(nn.Module):
     """高斯策略 + 标量状态价值的 MLP：``actor`` 输出动作均值，``std`` 为可学习对角噪声。"""
 
@@ -64,9 +67,7 @@ class ActorCritic(nn.Module):
         # Action noise
         self.std = nn.Parameter(init_noise_std * torch.ones(num_actions))
         self.distribution = None
-        # disable args validation for speedup
-        Normal.set_default_validate_args = False
-        
+
         # seems that we get better performance without init
         # self.init_memory_weights(self.memory_a, 0.001, 0.)
         # self.init_memory_weights(self.memory_c, 0.001, 0.)
@@ -99,7 +100,9 @@ class ActorCritic(nn.Module):
     def update_distribution(self, observations):
         """用当前 ``actor`` 输出与 ``self.std`` 构造 ``Normal`` 分布供采样/对数概率。"""
         mean = self.actor(observations)
-        self.distribution = Normal(mean, mean*0. + self.std)
+        # 可学习的 std 可能被梯度推到 <=0；关闭 validate_args 后不会报错而是产生 NaN，故加下限
+        std = self.std.clamp(min=MIN_NOISE_STD)
+        self.distribution = Normal(mean, mean*0. + std, validate_args=False)
 
     def act(self, observations, **kwargs):
         """从策略分布采样一步动作（训练期探索）。"""

@@ -206,12 +206,8 @@ class RolloutStorage:
         self.sigma = self.gather_variable_length(self.sigma)
         # 只有 RNN 存储才有隐藏状态；非 RNN 时跳过，避免 NoneType 错误
         if self.saved_hidden_states_a is not None:
-            saved_hidden_states_a_0 = self.gather_variable_length(self.saved_hidden_states_a[0])
-            saved_hidden_states_c_0 = self.gather_variable_length(self.saved_hidden_states_c[0])
-            saved_hidden_states_a_1 = self.gather_variable_length(self.saved_hidden_states_a[1])
-            saved_hidden_states_c_1 = self.gather_variable_length(self.saved_hidden_states_c[1])
-            self.saved_hidden_states_a = (saved_hidden_states_a_0, saved_hidden_states_a_1)
-            self.saved_hidden_states_c = (saved_hidden_states_c_0, saved_hidden_states_c_1)
+            self.saved_hidden_states_a = [self.gather_variable_length(h) for h in self.saved_hidden_states_a]
+            self.saved_hidden_states_c = [self.gather_variable_length(h) for h in self.saved_hidden_states_c]
         if dist.is_available() and dist.is_initialized() and dist.get_rank() == 0:
             self.dones =  self.dones.byte()
             self.advantages = (self.advantages - self.advantages.mean()) / (self.advantages.std() + 1e-8)
@@ -308,7 +304,6 @@ class RolloutStorage:
         actual_num_envs = self.observations.shape[1]
         batch_size = actual_num_envs * self.num_transitions_per_env
         mini_batch_size = batch_size // num_mini_batches
-        indices = torch.randperm(num_mini_batches*mini_batch_size, requires_grad=False, device=self.device)
 
         observations = self.observations.flatten(0, 1)
         if self.privileged_observations is not None:
@@ -325,6 +320,7 @@ class RolloutStorage:
         old_sigma = self.sigma.flatten(0, 1)
 
         for epoch in range(num_epochs):
+            indices = torch.randperm(num_mini_batches*mini_batch_size, requires_grad=False, device=self.device)
             for i in range(num_mini_batches):
 
                 start = i*mini_batch_size
