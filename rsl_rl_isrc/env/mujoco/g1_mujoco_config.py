@@ -111,10 +111,11 @@ class G1MujocoCfg(BaseEnvCfg):
         base_height_target = 0.78
 
         class scales(BaseEnvCfg.RewardCfg.scales):
-            velx = 2.0
-            vely = 2.0
-            posx = 2.0
-            posy = 2.0
+            # 权重过大时「向前扑倒」即可拿到大部分回报，策略学不会站稳
+            velx = 0.2
+            vely = 0.2
+            posx = 0.2
+            posy = 0.2
             tracking_lin_vel = 1.0
             tracking_ang_vel = 0.5
             lin_vel_z = -2.0
@@ -171,7 +172,7 @@ def build_g1_ppo_train_cfg() -> dict:
             "num_mini_batches": 4,
             "learning_rate": 5.0e-4,
             "schedule": "adaptive",
-            "gamma": 0.95,
+            "gamma": 0.99,
             "lam": 0.95,
             "desired_kl": 0.01,
             "max_grad_norm": 1.0,
