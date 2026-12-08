@@ -129,37 +129,48 @@ class MujocoSimPool:
         mujoco.mj_resetData(self.model, data)
 
     def read_root_state(self, env_id: int) -> np.ndarray:
-        """返回 (13,) = pos3 quat4 lin_vel3 ang_vel3（quat wxyz MuJoCo 原生）。"""
+        """返回 (13,) = pos3 quat4(xyzw) lin_vel3 ang_vel3，速度均为世界系（与 Isaac root_states 一致）。
+
+        MuJoCo free joint 的 ``qvel[0:3]`` 是世界系线速度，``qvel[3:6]`` 是**机体系**角速度。
+        """
         data = self.data_list[env_id]
         adr = self.info.free_qpos_adr
         vadr = self.info.free_qvel_adr
         qpos = data.qpos[adr : adr + 7]
         qvel = data.qvel[vadr : vadr + 6]
-        # MuJoCo quat (w,x,y,z) -> 内部统一 (x,y,z,w)
-        quat_wxyz = qpos[3:7]
+        quat_wxyz = np.array(qpos[3:7], dtype=np.float64)
         quat_xyzw = np.array(
             [quat_wxyz[1], quat_wxyz[2], quat_wxyz[3], quat_wxyz[0]],
             dtype=np.float64,
         )
+        ang_vel_world = np.zeros(3, dtype=np.float64)
+        mujoco.mju_rotVecQuat(ang_vel_world, np.asarray(qvel[3:6], dtype=np.float64), quat_wxyz)
         out = np.zeros(13, dtype=np.float64)
         out[0:3] = qpos[0:3]
         out[3:7] = quat_xyzw
         out[7:10] = qvel[0:3]
-        out[10:13] = qvel[3:6]
+        out[10:13] = ang_vel_world
         return out
 
     def write_root_state(self, env_id: int, root_state: np.ndarray) -> None:
+        """写入 :meth:`read_root_state` 同格式的根状态（世界系角速度会转回机体系）。"""
         data = self.data_list[env_id]
         adr = self.info.free_qpos_adr
         vadr = self.info.free_qvel_adr
         data.qpos[adr : adr + 3] = root_state[0:3]
         quat_xyzw = root_state[3:7]
-        data.qpos[adr + 3 : adr + 7] = np.array(
+        quat_wxyz = np.array(
             [quat_xyzw[3], quat_xyzw[0], quat_xyzw[1], quat_xyzw[2]],
             dtype=np.float64,
         )
+        quat_wxyz /= np.linalg.norm(quat_wxyz)
+        data.qpos[adr + 3 : adr + 7] = quat_wxyz
+        quat_inv = np.zeros(4, dtype=np.float64)
+        mujoco.mju_negQuat(quat_inv, quat_wxyz)
+        ang_vel_local = np.zeros(3, dtype=np.float64)
+        mujoco.mju_rotVecQuat(ang_vel_local, np.asarray(root_state[10:13], dtype=np.float64), quat_inv)
         data.qvel[vadr : vadr + 3] = root_state[7:10]
-        data.qvel[vadr + 3 : vadr + 6] = root_state[10:13]
+        data.qvel[vadr + 3 : vadr + 6] = ang_vel_local
         mujoco.mj_forward(self.model, data)
 
     def read_dof_pos_vel(self, env_id: int) -> tuple[np.ndarray, np.ndarray]:
@@ -185,27 +196,30 @@ class MujocoSimPool:
         mujoco.mj_forward(self.model, data)
 
     def read_body_pos_vel(self, env_id: int, body_name: str) -> tuple[np.ndarray, np.ndarray]:
+        """返回刚体原点的世界系位置与线速度（``cvel`` 平移部分是子树质心处速度，不能直接用）。"""
         bid = self.info.body_ids[body_name]
         data = self.data_list[env_id]
         pos = np.array(data.xpos[bid], dtype=np.float64)
-        vel = np.array(data.cvel[bid, 3:6], dtype=np.float64)
-        return pos, vel
+        vel6 = np.zeros(6, dtype=np.float64)
+        mujoco.mj_objectVelocity(self.model, data, mujoco.mjtObj.mjOBJ_BODY, bid, vel6, 0)
+        return pos, vel6[3:6].copy()
 
     def contact_forces_on_bodies(
         self, env_id: int, body_ids: Sequence[int]
     ) -> np.ndarray:
-        """返回 (len(body_ids), 3) 接触力近似（世界系）。"""
+        """返回 (len(body_ids), 3) 各刚体受到的世界系接触合力（站立时脚部 z 分量为正）。"""
         data = self.data_list[env_id]
         forces = np.zeros((len(body_ids), 3), dtype=np.float64)
         bid_to_idx = {bid: i for i, bid in enumerate(body_ids)}
         for ci in range(data.ncon):
+            contact = data.contact[ci]
             mujoco.mj_contactForce(self.model, data, ci, self._contact_buf)
-            f = self._contact_buf[0:3]
-            g1, g2 = int(data.contact[ci].geom1), int(data.contact[ci].geom2)
-            b1 = int(self.model.geom_bodyid[g1])
-            b2 = int(self.model.geom_bodyid[g2])
+            # mj_contactForce 给出接触坐标系下 geom1 作用于 geom2 的力，frame 的行向量为接触系各轴
+            f_world = contact.frame.reshape(3, 3).T @ self._contact_buf[0:3]
+            b1 = int(self.model.geom_bodyid[contact.geom1])
+            b2 = int(self.model.geom_bodyid[contact.geom2])
             if b1 in bid_to_idx:
-                forces[bid_to_idx[b1]] += f
+                forces[bid_to_idx[b1]] -= f_world
             if b2 in bid_to_idx:
-                forces[bid_to_idx[b2]] -= f
+                forces[bid_to_idx[b2]] += f_world
         return forces
