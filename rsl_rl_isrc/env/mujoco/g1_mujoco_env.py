@@ -39,8 +39,14 @@ class G1MujocoEnv(LeggedBaseEnv):
         self.termination_contact_indices: List[int] = []
         self._body_ids_ordered: List[int] = []
         self._noise_scale_vec: Optional[torch.Tensor] = None
-        self.dt = 0.02
+        self.dt = cfg.SimParamsCfg.dt * cfg.ControlCfg.decimation
         super().__init__(cfg, device=device)
+
+    def _prepare_reward_functions(self) -> None:
+        # 与 Isaac LeggedRobot 一致：奖励系数按每秒定义，乘以策略步长 dt 得到每步奖励
+        super()._prepare_reward_functions()
+        for name in self.reward_scales:
+            self.reward_scales[name] *= self.dt
 
     # ── 引擎桥接 ─────────────────────────────────────────────────────────────
 
@@ -333,6 +339,8 @@ class G1MujocoEnv(LeggedBaseEnv):
             root = self.base_init_state.clone().cpu().numpy()
             root[0:2] += np.random.uniform(-1.0, 1.0, size=2)
             self.sim_pool.write_root_state(i, root)
+            # posx/posy 奖励按相对出生点的位移计算，否则随机出生偏移会变成与策略无关的大额惩罚
+            self.location_O[i] = torch.as_tensor(root[0:2], dtype=torch.float32, device=self.device)
             dof_pos = (
                 self.default_dof_pos.cpu().numpy()
                 * np.random.uniform(0.5, 1.5, size=self.num_actions)
@@ -340,7 +348,6 @@ class G1MujocoEnv(LeggedBaseEnv):
             self.sim_pool.write_dof_pos_vel(i, dof_pos, np.zeros(self.num_actions))
 
         self._resample_commands_g1(env_ids)
-        self.location_O[env_ids] = self.env_origins[env_ids, :2]
         self.actions[env_ids] = 0.0
         self.last_actions[env_ids] = 0.0
         for key in self.episode_sums:

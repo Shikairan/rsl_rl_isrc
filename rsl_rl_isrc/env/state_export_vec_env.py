@@ -45,13 +45,21 @@ class StateExportVecEnv(VecEnv):
         self.privileged_obs_buf = getattr(inner, "privileged_obs_buf", None)
         self.rew_buf = inner.rew_buf
         self.reset_buf = inner.reset_buf
-        self.episode_length_buf = inner.episode_length_buf
         self.extras = getattr(inner, "extras", {})
 
         self.base_pos: Optional[torch.Tensor] = None
         self.base_quat: Optional[torch.Tensor] = None
         self.dof_pos: Optional[torch.Tensor] = None
         self._bind_robot_state()
+
+    @property
+    def episode_length_buf(self) -> torch.Tensor:
+        return self._inner.episode_length_buf
+
+    @episode_length_buf.setter
+    def episode_length_buf(self, value: torch.Tensor) -> None:
+        # Runner 的 init_at_random_ep_len 会整体替换该张量，必须写回内层 env 才生效
+        self._inner.episode_length_buf = value
 
     @property
     def has_robot_state(self) -> bool:
